@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -1559,6 +1560,112 @@ func TestStore_LatestDeviceIdFilter(t *testing.T) {
 
 	if processedResults.cbg == false || processedResults.upload == false {
 		t.Error("Not enough results when requesting latest data")
+	}
+}
+
+// testDataForDeletedUploadTests adds a deleted upload, newer than upload1, to the latest test data.
+// Deleted uploads keep their record with deletedTime set and _active still true.
+func testDataForDeletedUploadTests() map[string]TestDataSchema {
+	deletedTime, _ := time.Parse(time.RFC3339, "2019-03-20T00:00:00.000Z")
+	deletedUploadTime, _ := time.Parse(time.RFC3339, "2019-03-16T01:24:28.000Z")
+
+	testData := testDataForLatestTests()
+	testData["deletedUpload"] = TestDataSchema{
+		Active:      ptr(true),
+		UserId:      ptr("abc123"),
+		Time:        ptr(deletedUploadTime),
+		DeletedTime: ptr(deletedTime),
+		Type:        ptr("upload"),
+		DeviceId:    ptr("dev999"),
+		UploadId:    ptr("ddd4bb16e27c4973c2f37af81784a05d"),
+	}
+
+	return testData
+}
+
+func sortByTypeAndUploadId(records []TestDataSchema) []TestDataSchema {
+	sort.Slice(records, func(i, j int) bool {
+		if *records[i].Type != *records[j].Type {
+			return *records[i].Type < *records[j].Type
+		}
+		return *records[i].UploadId < *records[j].UploadId
+	})
+	return records
+}
+
+func getDeviceDataResults(t *testing.T, store *MongoStoreClient, qParams *Params) []TestDataSchema {
+	iter, err := store.GetDeviceData(qParams)
+	if err != nil {
+		t.Fatal("Error querying Mongo", err)
+	}
+
+	var results []TestDataSchema
+	for iter.Next(store.context) {
+		var result TestDataSchema
+		if err := iter.Decode(&result); err != nil {
+			t.Fatal("Mongo Decode error", err)
+		}
+		results = append(results, result)
+	}
+
+	return sortByTypeAndUploadId(results)
+}
+
+func TestStore_LatestExcludesDeletedUploads(t *testing.T) {
+	testData := testDataForDeletedUploadTests()
+	store := before(t, storeDataForLatestTests(testData)...)
+
+	qParams := &Params{
+		UserID:        "abc123",
+		SchemaVersion: &SchemaVersion{Maximum: 2, Minimum: 0},
+		Latest:        true,
+	}
+
+	want := sortByTypeAndUploadId([]TestDataSchema{
+		dropInternalKeys(testData["cbg1"]),
+		dropInternalKeys(testData["upload1"]),
+	})
+	if diff := cmp.Diff(want, getDeviceDataResults(t, store, qParams)); diff != "" {
+		t.Errorf("Unexpected results when requesting latest data with a newer deleted upload (-want +have):\n%s", diff)
+	}
+}
+
+func TestStore_GetDeviceData_UploadType_ExcludesDeletedUploads(t *testing.T) {
+	testData := testDataForDeletedUploadTests()
+	store := before(t, storeDataForLatestTests(testData)...)
+
+	qParams := &Params{
+		UserID:        "abc123",
+		SchemaVersion: &SchemaVersion{Maximum: 2, Minimum: 0},
+		Types:         []string{"upload"},
+	}
+
+	want := sortByTypeAndUploadId([]TestDataSchema{
+		dropInternalKeys(testData["upload1"]),
+		dropInternalKeys(testData["upload2"]),
+	})
+	if diff := cmp.Diff(want, getDeviceDataResults(t, store, qParams)); diff != "" {
+		t.Errorf("Unexpected results when requesting upload data with a deleted upload (-want +have):\n%s", diff)
+	}
+}
+
+func TestStore_GetDeviceData_AllTypes_ExcludesDeletedUploads(t *testing.T) {
+	testData := testDataForDeletedUploadTests()
+	store := before(t, storeDataForLatestTests(testData)...)
+
+	qParams := &Params{
+		UserID:        "abc123",
+		SchemaVersion: &SchemaVersion{Maximum: 2, Minimum: 0},
+	}
+
+	want := sortByTypeAndUploadId([]TestDataSchema{
+		dropInternalKeys(testData["cbg1"]),
+		dropInternalKeys(testData["cbg2"]),
+		dropInternalKeys(testData["upload1"]),
+		dropInternalKeys(testData["upload2"]),
+	})
+	if diff := cmp.Diff(want, getDeviceDataResults(t, store, qParams)); diff != "" {
+		t.Errorf("Unexpected results when requesting all data with a deleted upload (-want +have):\n%s", diff)
 	}
 }
 
