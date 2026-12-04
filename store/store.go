@@ -662,6 +662,8 @@ func (c *MongoStoreClient) GetDeviceData(p *Params) (StorageIterator, error) {
 			if theType == "upload" {
 				// Uploads are only in the deviceDataSets collection after migration completes.
 				collection = dataSetsCollection(c)
+				// Skip deleted uploads, which keep their record (with deletedTime set and _active still true).
+				query["deletedTime"] = bson.M{"$exists": false}
 			}
 			result, resultErr := collection.
 				FindOne(c.context, query, opts).
@@ -686,6 +688,7 @@ func (c *MongoStoreClient) GetDeviceData(p *Params) (StorageIterator, error) {
 	// If query only needs to read from one collection use the collection directly.
 	switch {
 	case len(p.Types) == 1 && p.Types[0] == "upload":
+		mongoQuery["deletedTime"] = bson.M{"$exists": false}
 		return dataSetsCollection(c).Find(c.context, mongoQuery, opts)
 	// Have to check for empty string as sometimes that is the type sent.
 	case len(p.Types) > 0 && !contains("upload", p.Types) && p.Types[0] != "":
@@ -697,7 +700,9 @@ func (c *MongoStoreClient) GetDeviceData(p *Params) (StorageIterator, error) {
 	if err != nil {
 		return nil, err
 	}
-	dataSetIter, err := dataSetsCollection(c).Find(c.context, mongoQuery, opts)
+	uploadsQuery := generateMongoQuery(p)
+	uploadsQuery["deletedTime"] = bson.M{"$exists": false}
+	dataSetIter, err := dataSetsCollection(c).Find(c.context, uploadsQuery, opts)
 	if err != nil {
 		return nil, err
 	}
